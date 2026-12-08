@@ -24,6 +24,7 @@ type quotaDecision struct {
 	State   string
 	RetryAt int64
 	Weight  int
+	Known   bool
 }
 
 func quotaStatus(value upstream.Usage, now time.Time) quotaDecision {
@@ -33,10 +34,7 @@ func quotaStatus(value upstream.Usage, now time.Time) quotaDecision {
 		return result
 	}
 	state := snapshotState(&usageEntry{snapshot: &value}, now)
-	if state.Stale {
-		result.State = "stale"
-		return result
-	}
+	stale := state.Stale
 	// Additional named limits are not a documented mapping to model IDs. Only the main
 	// subscription limit can exclude the whole account; partial/absent data stays unknown.
 	for _, limit := range value.Limits {
@@ -44,31 +42,41 @@ func quotaStatus(value upstream.Usage, now time.Time) quotaDecision {
 			continue
 		}
 		mainLimits++
-		blocked := (limit.Allowed != nil && !*limit.Allowed) || (limit.LimitReached != nil && *limit.LimitReached)
+		blocked := !stale && ((limit.Allowed != nil && !*limit.Allowed) || (limit.LimitReached != nil && *limit.LimitReached))
 		known := (limit.Allowed != nil && *limit.Allowed) || (limit.LimitReached != nil && !*limit.LimitReached)
+		remaining := 100.0
+		validWindows := 0
 		for _, window := range limit.Windows {
 			if window.ResetAt != nil && *window.ResetAt <= now.Unix() {
-				return quotaDecision{State: "stale"}
+				continue
 			}
 			if window.UsedPercent != nil {
+				if math.IsNaN(*window.UsedPercent) || math.IsInf(*window.UsedPercent, 0) || *window.UsedPercent < 0 || *window.UsedPercent > 100 {
+					continue
+				}
 				known = true
-				blocked = blocked || *window.UsedPercent >= 100
+				validWindows++
+				remaining = min(remaining, 100-*window.UsedPercent)
+				blocked = blocked || !stale && *window.UsedPercent >= 100
+			}
+		}
+		if blocked {
+			// A denial attached only to windows that have already reset is no longer
+			// authoritative until a new observation arrives.
+			if len(limit.Windows) > 0 && validWindows == 0 {
+				blocked = false
 			}
 		}
 		if blocked {
 			return quotaDecision{State: "exhausted", RetryAt: state.ExpiresAt}
 		}
-		if known {
+		if known && validWindows > 0 {
 			result.State = "available"
-			remaining := 100.0
-			for _, window := range limit.Windows {
-				if window.UsedPercent == nil || math.IsNaN(*window.UsedPercent) || math.IsInf(*window.UsedPercent, 0) || *window.UsedPercent < 0 || *window.UsedPercent >= 100 {
-					remaining = 0
-					break
-				}
-				remaining = min(remaining, 100-*window.UsedPercent)
+			result.Known = true
+			if stale {
+				result.State = "stale"
 			}
-			if len(limit.Windows) > 0 {
+			if validWindows > 0 {
 				result.Weight = int(math.Ceil(remaining))
 			}
 		}
@@ -76,6 +84,7 @@ func quotaStatus(value upstream.Usage, now time.Time) quotaDecision {
 	// Duplicate unnamed limits cannot establish one comparable remaining percentage.
 	if mainLimits != 1 {
 		result.Weight = 0
+		result.Known = false
 	}
 	return result
 }

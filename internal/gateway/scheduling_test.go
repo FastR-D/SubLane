@@ -70,12 +70,12 @@ func TestSchedulingFactorsDegradePerAccount(t *testing.T) {
 		boost, inFlight, limit int64
 		want                   float64
 	}{
-		{quotaDecision{State: "available", Weight: 90}, 0, 0, 10, .9},
-		{quotaDecision{State: "available", Weight: 1}, 0, 0, 10, .05},
-		{quotaDecision{State: "stale"}, 0, 0, 10, .5},
-		{quotaDecision{State: "unknown"}, 0, 0, 10, .5},
+		{quotaDecision{State: "available", Weight: 90, Known: true}, 0, 0, 10, .9},
+		{quotaDecision{State: "available", Weight: 1, Known: true}, 0, 0, 10, .05},
+		{quotaDecision{State: "stale", Weight: 50, Known: true}, 0, 0, 10, .5},
+		{quotaDecision{State: "unknown"}, 0, 0, 10, 1},
 		{quotaDecision{State: "unsupported"}, 0, 0, 10, 1},
-		{quotaDecision{State: "available", Weight: 80}, 50, 5, 10, .8},
+		{quotaDecision{State: "available", Weight: 80, Known: true}, 50, 5, 10, .8},
 	}
 	for _, tc := range tests {
 		v := schedulingFactors(tc.quota, tc.boost, tc.inFlight, tc.limit, true)
@@ -157,9 +157,9 @@ func TestGroupSchedulingPreviewUsesSharedLoadAndLocalBoostsWithoutPlacement(t *t
 }
 
 func TestSchedulingFactorsExposeIncompleteQuotaFallback(t *testing.T) {
-	value := schedulingFactors(quotaDecision{State: "available"}, 0, 0, 10, true)
-	if value.QuotaState != "unknown" || value.QuotaFactor != .5 {
-		t.Fatal("incomplete quota must explain its fallback", value)
+	value := schedulingFactorsWithFallback(quotaDecision{State: "unknown"}, 0, 0, 10, true, .35)
+	if value.QuotaState != "unknown" || value.QuotaFactor != .35 {
+		t.Fatal("incomplete quota must use the supplied group fallback", value)
 	}
 }
 

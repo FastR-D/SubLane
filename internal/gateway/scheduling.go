@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/murongg/SubLane/internal/groups"
 	"github.com/murongg/SubLane/internal/storage/db"
@@ -100,20 +101,16 @@ type SchedulingWeight struct {
 }
 
 func schedulingFactors(quota quotaDecision, boost, inFlight, limit int64, dynamic bool) SchedulingWeight {
-	// Admission may know an account is available without enough observations to
-	// derive a remaining percentage. Diagnostics must expose that fallback.
-	if quota.State == "available" && quota.Weight == 0 {
-		quota.State = "unknown"
-	}
+	return schedulingFactorsWithFallback(quota, boost, inFlight, limit, dynamic, 1)
+}
+
+func schedulingFactorsWithFallback(quota quotaDecision, boost, inFlight, limit int64, dynamic bool, unknownFactor float64) SchedulingWeight {
 	q, l := 1.0, 1.0
 	if dynamic {
-		switch {
-		case quota.Weight > 0:
+		if quota.Known {
 			q = max(.05, float64(quota.Weight)/100)
-		case quota.State == "unsupported":
-			q = 1
-		default:
-			q = .5
+		} else {
+			q = unknownFactor
 		}
 		l = 1 / (1 + float64(inFlight)/float64(max(1, limit)))
 	}
@@ -123,12 +120,31 @@ func schedulingFactors(quota quotaDecision, boost, inFlight, limit int64, dynami
 func (s *Service) candidateWeights(candidates []string, snapshots map[string]db.ListRoutingAccountsRow, model string, policy groups.SchedulingPolicy) ([]weightedCandidate, []SchedulingWeight) {
 	weighted := make([]weightedCandidate, 0, len(candidates))
 	details := make([]SchedulingWeight, 0, len(candidates))
+	decisions := make(map[string]quotaDecision, len(candidates))
+	knownFactors := make([]float64, 0, len(candidates))
+	for _, id := range candidates {
+		row := snapshots[id]
+		decision := s.snapshotQuota(row.Provider, model, row.UsageSnapshot, row.UsageUpdatedAt)
+		decisions[id] = decision
+		if decision.Known {
+			knownFactors = append(knownFactors, max(.05, float64(decision.Weight)/100))
+		}
+	}
+	slices.Sort(knownFactors)
+	unknownFactor := 1.0
+	if len(knownFactors) > 0 {
+		middle := len(knownFactors) / 2
+		unknownFactor = knownFactors[middle]
+		if len(knownFactors)%2 == 0 {
+			unknownFactor = (knownFactors[middle-1] + knownFactors[middle]) / 2
+		}
+	}
 	total := 0.0
 	for _, id := range candidates {
 		row := snapshots[id]
 		state := s.health[id]
-		q := s.snapshotQuota(row.Provider, model, row.UsageSnapshot, row.UsageUpdatedAt)
-		v := schedulingFactors(q, row.PreferenceBoost, state.InFlight, state.MaxConcurrency, s.policy.QuotaWeighted)
+		q := decisions[id]
+		v := schedulingFactorsWithFallback(q, row.PreferenceBoost, state.InFlight, state.MaxConcurrency, s.policy.QuotaWeighted, unknownFactor)
 		v.Reset = ResetWeight{Factor: 1, Reason: "disabled"}
 		if s.policy.QuotaWeighted && policy.Enabled {
 			v.Reset.Reason = "unavailable"

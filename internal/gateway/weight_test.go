@@ -66,8 +66,8 @@ func TestQuotaWeightedSelectionKeepsBindings(t *testing.T) {
 		}
 		counts[id]++
 	}
-	if counts[ids["codex"]] != 90 || counts[second.ID] != 50 {
-		t.Fatal("unknown quota must use its own conservative fallback", counts)
+	if counts[ids["codex"]] != 70 || counts[second.ID] != 70 {
+		t.Fatal("unknown quota must use the known candidate median", counts)
 	}
 }
 
@@ -79,12 +79,12 @@ func TestQuotaWeightUsesMostConstrainedFreshWindow(t *testing.T) {
 		t.Fatalf("weight %d", got)
 	}
 	value.UpdatedAt -= 121
-	if got := quotaStatus(value, now).Weight; got != 0 {
+	if got := quotaStatus(value, now); !got.Known || got.Weight != 10 || got.State != "stale" {
 		t.Fatal("stale weight", got)
 	}
 	value.UpdatedAt = now.Unix()
 	value.Limits[0].Windows[1].UsedPercent = nil
-	if got := quotaStatus(value, now).Weight; got != 0 {
+	if got := quotaStatus(value, now).Weight; got != 90 {
 		t.Fatal("unknown weight", got)
 	}
 	value.Limits = append(value.Limits, upstream.UsageLimit{Windows: []upstream.UsageWindow{{UsedPercent: &low}}})

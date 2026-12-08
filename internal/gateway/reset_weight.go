@@ -24,7 +24,7 @@ func resetWeight(value upstream.Usage, now time.Time, p groups.SchedulingPolicy)
 	}
 	result.Reason = "unavailable"
 	decision := quotaStatus(value, now)
-	if decision.State != "available" || decision.Weight == 0 {
+	if decision.State != "available" || !decision.Known || decision.Weight == 0 {
 		return result
 	}
 	var main *upstream.UsageLimit
@@ -41,6 +41,9 @@ func resetWeight(value upstream.Usage, now time.Time, p groups.SchedulingPolicy)
 	}
 	lowest := 101.0
 	for _, w := range main.Windows {
+		if w.ResetAt != nil && *w.ResetAt <= now.Unix() {
+			continue
+		}
 		if w.UsedPercent == nil || math.IsNaN(*w.UsedPercent) || math.IsInf(*w.UsedPercent, 0) || *w.UsedPercent < 0 || *w.UsedPercent >= 100 {
 			return result
 		}
@@ -48,6 +51,9 @@ func resetWeight(value upstream.Usage, now time.Time, p groups.SchedulingPolicy)
 	}
 	first := true
 	for _, w := range main.Windows {
+		if w.ResetAt != nil && *w.ResetAt <= now.Unix() {
+			continue
+		}
 		remaining := 100 - *w.UsedPercent
 		if math.Abs(remaining-lowest) > 1e-9 {
 			continue

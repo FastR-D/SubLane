@@ -51,6 +51,45 @@ func TestQuotaDecisionOnlyUsesFreshMainLimits(t *testing.T) {
 	}
 }
 
+func TestQuotaDecisionReusesStaleWindowsWithoutBlocking(t *testing.T) {
+	now := time.Now().Unix()
+	used := 40.0
+	value := upstream.Usage{UpdatedAt: now - 121, Limits: []upstream.UsageLimit{{Windows: []upstream.UsageWindow{{UsedPercent: &used, ResetAt: quotaInt(now + 60)}}}}}
+	got := quotaStatus(value, time.Unix(now, 0))
+	if got.State != "stale" || !got.Known || got.Weight != 60 {
+		t.Fatalf("stale usable quota was not retained: %+v", got)
+	}
+	used = 100
+	value.Limits[0].Windows[0].UsedPercent = &used
+	got = quotaStatus(value, time.Unix(now, 0))
+	if got.State != "stale" || !got.Known || got.Weight != 0 {
+		t.Fatalf("stale exhaustion should remain a weight signal: %+v", got)
+	}
+}
+
+func TestQuotaDecisionDropsExpiredWindows(t *testing.T) {
+	now := time.Now().Unix()
+	used := 40.0
+	value := upstream.Usage{UpdatedAt: now - 121, Limits: []upstream.UsageLimit{{Windows: []upstream.UsageWindow{{UsedPercent: &used, ResetAt: quotaInt(now - 1)}}}}}
+	got := quotaStatus(value, time.Unix(now, 0))
+	if got.Known || got.Weight != 0 || got.State != "unknown" {
+		t.Fatalf("expired quota window remained usable: %+v", got)
+	}
+}
+
+func TestQuotaDecisionUsesRemainingValidWindow(t *testing.T) {
+	now := time.Now().Unix()
+	first, second := 20.0, 70.0
+	value := upstream.Usage{UpdatedAt: now - 121, Limits: []upstream.UsageLimit{{Windows: []upstream.UsageWindow{
+		{UsedPercent: &first, ResetAt: quotaInt(now - 1)},
+		{UsedPercent: &second, ResetAt: quotaInt(now + 60)},
+	}}}}
+	got := quotaStatus(value, time.Unix(now, 0))
+	if !got.Known || got.Weight != 30 {
+		t.Fatalf("valid window was not selected: %+v", got)
+	}
+}
+
 func TestQuotaSelectionPersistsAndRebalancesStickyConversation(t *testing.T) {
 	ctx := context.Background()
 	s, ids := codexGateway(t, transportFunc(func(*http.Request) (*http.Response, error) { return syntheticStream(), nil }))
